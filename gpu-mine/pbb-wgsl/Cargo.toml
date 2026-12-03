@@ -14,8 +14,8 @@ required-features = ["native-pbb"]
 
 [dependencies]
 bytemuck = { version = "1.25.2", optional = true }
-pollster = { version = "1.0.1", optional = true }
-wgpu = { version = "30.0.1", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
+pollster = { version = "1.0.3", optional = true }
+wgpu = { version = "30.0.2", default-features = false, features = ["std", "vulkan", "wgsl"], optional = true }
 
 [build-dependencies]
 cc = { version = "1", optional = true }
