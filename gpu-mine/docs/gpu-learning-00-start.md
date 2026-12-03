@@ -7,7 +7,7 @@
 1. [技术入门与整个测号流程](gpu-learning-01-basics.md)：先了解 GPU、wgpu、WGSL、内存和 CPU/GPU 分工，再看本项目如何计算、筛选与验证。
 2. [正式测号内核：完整代码与中文注释](gpu-learning-02-mining-wgsl.md)：文档直接贴出完整 `mining.wgsl`，代码旁就有中文解释，不必反复跳转源码。
 3. [GPU 名字生成及 RC4 实验内核：完整代码与中文注释](gpu-learning-03-other-wgsl.md)：同样内嵌 `generated-key.wgsl`、`main.wgsl` 和 `rc4-shared.wgsl` 的完整代码。前者是正式内核的一段替换代码，后两者服务于 RC4 实验，不是完整测号。
-4. 能读懂后再看 [使用说明与精度契约](../README.md)、[极限优化报告](gpu-extreme.md) 和 [native 对照](native.md)。性能数字是该报告记录的硬件和负载下的实测，不是所有机器、所有命中率都能达到的保证。
+4. 能读懂后再看 [使用说明与精度说明](../README.md)、[极限优化报告](gpu-extreme.md) 和 [native 对照](native.md)。里面提到的跑分都是当时在特定硬件和低命中条件下的实测，换显卡或改阈值速度会有差异。
 
 ## 先抓住一张全景图
 
@@ -44,7 +44,7 @@ cargo build -p gpu-mine --release --locked -j 2
 ./target/release/gpu-mine.exe --team shenjack -m "测试[]" --validate 1000 --metrics target/gpu-learning-validation.csv
 ```
 
-`--verify` 复核返回命中，`--exact-scores` 精算回传候选，但它们都不自动证明粗筛之前的所有候选绝无漏报。当前 GPU f32 使用 10 分余量，样本误差结果和设备范围见 [精度说明](../README.md#默认评分策略与误差预算)。换设备或权重时重新验证；需要完整 CPU 金标准可使用 `--backend cpu`。
+`--verify` 复核返回命中，`--exact-scores` 精算回传候选，但二者都发生在 GPU 粗筛之后（检查不到粗筛阶段被丢掉的名字）。GPU f32 目前留了 10 分余量，详细精度说明和误差抽检见 [评分精度与误差控制](../README.md#评分精度与误差控制)；换模型或换显卡后建议重跑一次 `--validate`，想完全不经过 GPU 粗筛请直接用 `--backend cpu`。
 
 ## 看完后试着回答
 
@@ -52,6 +52,6 @@ cargo build -p gpu-mine --release --locked -j 2
 - 为什么工作组共享内存虽然名为“共享”，这里的每列却只由一个 lane 访问？如果引入跨 lane 协作，是否仍能随意提前返回？
 - 上传模式和 GPU 生成模式的 `name_bytes` 分别存什么？为什么 `NameInfo.offset` 在两种模式含义不同？
 - 为什么一个结果只由一个 invocation 写，但多个 invocation 仍要用原子计数器分配槽？
-- 为什么对拍少量样本得出的最大误差，不能直接证明所有名字和所有显卡都不会误筛？
+- 为什么少量样本测出来的最大误差，不能保证所有名字和所有显卡上绝对不会误筛？
 
 先自己画出数据流，再对照后两篇导读核对答案。遇到 `ptr<function, ...>`、`select`、`atomicAdd` 或位运算时，不妨逐步记录一个 invocation 的局部变量和内存状态，而不是同时跟踪全部线程。

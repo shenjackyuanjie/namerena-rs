@@ -333,4 +333,4 @@ fn rc4_name(@builtin(global_invocation_id) position: vec3<u32>, @builtin(local_i
 }
 ```
 
-可继续参考 [固定编码与进位测试](../src/gpu_input.rs#L154-L210)、[实验内核对照测试](../src/gpu.rs#L320-L340) 和 [RC4 实验记录](rc4-experiment.md)。测试源码存在不代表本次文档修改实际运行过 GPU 测试。
+可继续参考 [固定编码与进位测试](../src/gpu_input.rs#L154-L210)、[实验内核对照测试](../src/gpu.rs#L320-L340) 和 [RC4 实验记录](rc4-experiment.md)。
