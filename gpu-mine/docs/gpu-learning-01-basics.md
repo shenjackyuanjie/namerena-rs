@@ -17,7 +17,7 @@ GPU：每个 invocation 处理一个候选
          → 生成/取回命中名字 → 可选 CPU 复核 → 写 CSV 并 flush
 ```
 
-这是数据流，不是三个程序。“主机”指运行 Rust 程序并控制 GPU 的 CPU 一侧；“设备”指选中的 GPU 计算设备。GPU 不会自动调用 Rust 函数：主机必须创建资源、提交计算命令并取回结果。主线见 [main.rs:208–304](../src/main.rs#L208-L304)、[mining_gpu.rs:296–489](../src/mining_gpu.rs#L296-L489) 和 [mining.wgsl:196–364](../mining.wgsl#L196-L364)。
+这是数据流，不是三个程序。“主机”指运行 Rust 程序并控制 GPU 的 CPU 一侧；“设备”指选中的 GPU 计算设备。GPU 不会自动调用 Rust 函数：主机必须创建资源、提交计算命令并取回结果。主线见 [main.rs:208–304](../src/main.rs#L208-L304)、[mining_gpu.rs:296–489](../src/mining_gpu.rs#L296-L489) 和 [mining.wgsl:196–364](../shaders/mining.wgsl#L196-L364)。
 
 ## 2. CPU、GPU、WebGPU、wgpu、WGSL
 
@@ -25,7 +25,7 @@ CPU 擅长通用控制、文件处理和分支较多的任务；GPU 通常用大
 
 - **WebGPU** 是跨平台 GPU 接口规范，包括计算和图形，并不是某块显卡。
 - **wgpu** 是 Rust 的 GPU 库，提供与 WebGPU 概念对应的接口，可使用本机后端。本项目请求高性能 adapter，并记录设备和后端，见 [mining_gpu.rs:131–177](../src/mining_gpu.rs#L131-L177)。实际可用性取决于设备、驱动和后端，不能保证总选中独立显卡。
-- **WGSL** 是 shader 使用的语言。这里的 shader 是计算程序，不是画图程序：主机创建 compute pipeline，指定 `mine` 入口，之后派发，见 [mining.wgsl:196–200](../mining.wgsl#L196-L200)。
+- **WGSL** 是 shader 使用的语言。这里的 shader 是计算程序，不是画图程序：主机创建 compute pipeline，指定 `mine` 入口，之后派发，见 [mining.wgsl:196–200](../shaders/mining.wgsl#L196-L200)。
 
 可把 pipeline 想成“准备好的工序”，bind group 是“工序使用的资源清单”，dispatch 是“按批下单”；它们本身不是计算结果。
 
@@ -33,13 +33,13 @@ CPU 擅长通用控制、文件处理和分支较多的任务；GPU 通常用大
 
 一个 **invocation** 是执行一次 shader 入口；若干 invocation 组成一个 **workgroup**。项目把一维全局编号 `position.x` 当批内候选下标，每个有效 invocation 处理一个候选；局部编号 `lane` 用来选择自己的 S-box 列。默认组大小为 32，另支持 64、128；wide S-box 只支持 32，见 [mining_gpu.rs:21–35](../src/mining_gpu.rs#L21-L35)。这里的 lane 是代码对组内位置的称呼，不保证等于硬件 warp 或 wave 的宽度。
 
-例如 65 个候选、每组 32：主机派发 ceil(65/32)=3 组，共 96 个 invocation。下标 0～64 有效；65～95 由入口的 `index >= params.count` 检查直接返回。因此尾批不会漏算或越界，见 [mining_gpu.rs:379–400](../src/mining_gpu.rs#L379-L400)、[mining.wgsl:196–205](../mining.wgsl#L196-L205)。不同组的完成顺序不确定，也不一定全部同时驻留。
+例如 65 个候选、每组 32：主机派发 ceil(65/32)=3 组，共 96 个 invocation。下标 0～64 有效；65～95 由入口的 `index >= params.count` 检查直接返回。因此尾批不会漏算或越界，见 [mining_gpu.rs:379–400](../src/mining_gpu.rs#L379-L400)、[mining.wgsl:196–205](../shaders/mining.wgsl#L196-L205)。不同组的完成顺序不确定，也不一定全部同时驻留。
 
-同组可以使用 workgroup 共享内存，但本实现按 lane 分列，每个候选独占自己的 S-box，不依赖跨 lane barrier，见 [mining.wgsl:1–86](../mining.wgsl#L1-L86)。若以后引入组内协作或 barrier，必须重新检查早退和同步规则。
+同组可以使用 workgroup 共享内存，但本实现按 lane 分列，每个候选独占自己的 S-box，不依赖跨 lane barrier，见 [mining.wgsl:1–86](../shaders/mining.wgsl#L1-L86)。若以后引入组内协作或 barrier，必须重新检查早退和同步规则。
 
 ## 4. 内存与绑定：两边讲同一种布局
 
-buffer 可理解为一段带用途标记的字节存储。主机用 bind group 将 buffer 对应到 shader 的 `@group(0) @binding(n)`；GPU 输出并不是普通 Rust 数组，结果要经过复制和映射。定义见 [mining.wgsl:5–48](../mining.wgsl#L5-L48)，创建及绑定见 [mining_gpu.rs:181–247](../src/mining_gpu.rs#L181-L247)：
+buffer 可理解为一段带用途标记的字节存储。主机用 bind group 将 buffer 对应到 shader 的 `@group(0) @binding(n)`；GPU 输出并不是普通 Rust 数组，结果要经过复制和映射。定义见 [mining.wgsl:5–48](../shaders/mining.wgsl#L5-L48)，创建及绑定见 [mining_gpu.rs:181–247](../src/mining_gpu.rs#L181-L247)：
 
 | binding | 资源 | 用途 |
 | --- | --- | --- |
@@ -50,11 +50,11 @@ buffer 可理解为一段带用途标记的字节存储。主机用 bind group �
 | 4 | uniform params | 数量、阈值、捕获开关、生成起始 ID 的高低位 |
 | 5 | 只读 storage weights | XP/XD 权重对 |
 
-uniform 用于这里的小型只读参数，storage 用于较大数组和可写数据；这不承诺某种物理内存。`var<private>` 是 invocation 独有数据，例如编码缓存；`var<workgroup>` 在同组共享但本项目按列隔离各候选，见 [generated-key.wgsl:1–8](../generated-key.wgsl#L1-L8)、[mining.wgsl:50–73](../mining.wgsl#L50-L73)。
+uniform 用于这里的小型只读参数，storage 用于较大数组和可写数据；这不承诺某种物理内存。`var<private>` 是 invocation 独有数据，例如编码缓存；`var<workgroup>` 在同组共享但本项目按列隔离各候选，见 [generated-key.wgsl:1–8](../shaders/generated-key.wgsl#L1-L8)、[mining.wgsl:50–73](../shaders/mining.wgsl#L50-L73)。
 
-S-box 有 256 个字节状态。wide 的每项占一个 u32，即每候选 1024 字节；packed 每四个字节装入一个 u32，即 256 字节。32 候选一组分别需要 32 KiB 或 8 KiB 工作组存储。packed 的同 word 字节交换要注意更新顺序，见 [mining.wgsl:58–86](../mining.wgsl#L58-L86)。packed 不保证在所有设备上最快；创建时还检查设备共享内存、buffer 和派发限制，见 [mining_gpu.rs:117–150](../src/mining_gpu.rs#L117-L150)。
+S-box 有 256 个字节状态。wide 的每项占一个 u32，即每候选 1024 字节；packed 每四个字节装入一个 u32，即 256 字节。32 候选一组分别需要 32 KiB 或 8 KiB 工作组存储。packed 的同 word 字节交换要注意更新顺序，见 [mining.wgsl:58–86](../shaders/mining.wgsl#L58-L86)。packed 不保证在所有设备上最快；创建时还检查设备共享内存、buffer 和派发限制，见 [mining_gpu.rs:117–150](../src/mining_gpu.rs#L117-L150)。
 
-输出头是四个 u32 原子计数，共 16 字节；每条记录 44 个 32 位字，共 176 字节，记录批内下标、八围、技能、shadow 分子和两个 f32 分数。shader 原子加法领取不同槽位，避免同时写同一槽；领取顺序不等于 ID 顺序。主机排序并检查重复，见 [mining.wgsl:15–30](../mining.wgsl#L15-L30)、[mining.wgsl:343–364](../mining.wgsl#L343-L364)、[mining_gpu.rs:423–477](../src/mining_gpu.rs#L423-L477)。修改结构时须同时核对两端字段、偏移、对齐和长度。
+输出头是四个 u32 原子计数，共 16 字节；每条记录 44 个 32 位字，共 176 字节，记录批内下标、八围、技能、shadow 分子和两个 f32 分数。shader 原子加法领取不同槽位，避免同时写同一槽；领取顺序不等于 ID 顺序。主机排序并检查重复，见 [mining.wgsl:15–30](../shaders/mining.wgsl#L15-L30)、[mining.wgsl:343–364](../shaders/mining.wgsl#L343-L364)、[mining_gpu.rs:423–477](../src/mining_gpu.rs#L423-L477)。修改结构时须同时核对两端字段、偏移、对齐和长度。
 
 ## 5. 两条输入路径
 
@@ -65,22 +65,22 @@ S-box 有 256 个字节状态。wide 的每项占一个 u32，即每候选 1024 
 | generated | CPU 预先生成并上传模板映射和公共前缀 KSA 快照；每批传起始 ID、数量。GPU 用两个 u32 处理高低位及进位，生成编码字节；正常输出时 CPU 只为最终命中恢复名字。 | Base16384、Base64Std、Base64Url |
 | uploaded | CPU 工作池逐 ID 生成字符串；主机打包 UTF-8 字节及各名字的偏移/长度并上传。后续计算仍由 GPU 做。 | 所有编码；Number 在 auto 下回退到此路径 |
 
-依据：[gpu_input.rs:14–56](../src/gpu_input.rs#L14-L56)、[generated-key.wgsl:1–28](../generated-key.wgsl#L1-L28)、[mining_gpu.rs:296–340](../src/mining_gpu.rs#L296-L340)。默认 `--gpu-input auto` 选择可用的生成路径；显式 `generated` 配 Number 会报错，不会悄悄回退，见 [main.rs:435–458](../src/main.rs#L435-L458)。模板映射区分字面字节和编码字节位置，故支持重复占位符；生成路径减少逐名主机生成和传输，不是省掉最终命中的名字。
+依据：[gpu_input.rs:14–56](../src/gpu_input.rs#L14-L56)、[generated-key.wgsl:1–28](../shaders/generated-key.wgsl#L1-L28)、[mining_gpu.rs:296–340](../src/mining_gpu.rs#L296-L340)。默认 `--gpu-input auto` 选择可用的生成路径；显式 `generated` 配 Number 会报错，不会悄悄回退，见 [main.rs:435–458](../src/main.rs#L435-L458)。模板映射区分字面字节和编码字节位置，故支持重复占位符；生成路径减少逐名主机生成和传输，不是省掉最终命中的名字。
 
 ## 6. 一名候选：RC4、属性、技能、shadow
 
-RC4 在这里用于兼容项目的确定性名字计算，不是在传输中加密 CSV，也不应据此选用 RC4 保护新系统。先把 0～255 的排列当 S-box。**KSA** 根据输入字节反复交换 S-box；项目每轮密钥字节有隐式前导零，先按队伍执行一轮，再按名字执行两轮。队伍状态可以复用；生成模式还缓存队伍后的名字公共前缀，接续第一轮并完整执行第二轮。CPU 金标准见 [core.rs:42–67](../src/core.rs#L42-L67)，快照见 [gpu_input.rs:39–53](../src/gpu_input.rs#L39-L53)，GPU 见 [mining.wgsl:118–135](../mining.wgsl#L118-L135)。原始名字和队伍按 UTF-8 字节分别处理，其中的 `@` 不被拆为分隔符。
+RC4 在这里用于兼容项目的确定性名字计算，不是在传输中加密 CSV，也不应据此选用 RC4 保护新系统。先把 0～255 的排列当 S-box。**KSA** 根据输入字节反复交换 S-box；项目每轮密钥字节有隐式前导零，先按队伍执行一轮，再按名字执行两轮。队伍状态可以复用；生成模式还缓存队伍后的名字公共前缀，接续第一轮并完整执行第二轮。CPU 金标准见 [core.rs:42–67](../src/core.rs#L42-L67)，快照见 [gpu_input.rs:39–53](../src/gpu_input.rs#L39-L53)，GPU 见 [mining.wgsl:118–135](../shaders/mining.wgsl#L118-L135)。原始名字和队伍按 UTF-8 字节分别处理，其中的 `@` 不被拆为分隔符。
 
 接着对排列做固定映射并保持原顺序抽出 128 项，算八围：HP 是前 10 项排序后中间四项之和加 154；其余七围是各组三数中位数加 36，见 [core.rs:70–102](../src/core.rs#L70-L102)。属性不合格可提早结束，节省后续计算。
 
-对于通过属性筛的候选，**PRGA** 从 S-box 连续生成字节，驱动两轮技能洗牌，再计算 16 个技能频率；两轮共享状态，不各自重置，见 [mining.wgsl:220–262](../mining.wgsl#L220-L262)。如果有效技能 ID 24 存在，程序以原名字追加 `?shadow` 再计算属性并构造 shadow 特征，否则该值为零，见 [mining.wgsl:264–288](../mining.wgsl#L264-L288)。内部 shadow 名字可比 256 字节原名字多 7 字节。
+对于通过属性筛的候选，**PRGA** 从 S-box 连续生成字节，驱动两轮技能洗牌，再计算 16 个技能频率；两轮共享状态，不各自重置，见 [mining.wgsl:220–262](../shaders/mining.wgsl#L220-L262)。如果有效技能 ID 24 存在，程序以原名字追加 `?shadow` 再计算属性并构造 shadow 特征，否则该值为零，见 [mining.wgsl:264–288](../shaders/mining.wgsl#L264-L288)。内部 shadow 名字可比 256 字节原名字多 7 字节。
 
-模型用 44 个特征，包括八围、技能和 shadow；计算 44 个线性项及 990 个二次项，共 1034 项，加上常数，得到 XP 和 XD 评分。CPU 用原权重 f64，GPU 上传 f32 权重并计算；默认压缩非零特征后按原索引访问同一模型，`--dense-model` 是遍历方式对照，不是更换模型，见 [core.rs:162–230](../src/core.rs#L162-L230)、[mining.wgsl:294–342](../mining.wgsl#L294-L342)。
+模型用 44 个特征，包括八围、技能和 shadow；计算 44 个线性项及 990 个二次项，共 1034 项，加上常数，得到 XP 和 XD 评分。CPU 用原权重 f64，GPU 上传 f32 权重并计算；默认压缩非零特征后按原索引访问同一模型，`--dense-model` 是遍历方式对照，不是更换模型，见 [core.rs:162–230](../src/core.rs#L162-L230)、[mining.wgsl:294–342](../shaders/mining.wgsl#L294-L342)。
 
 ## 7. 过滤、回读与 CSV
 
 1. **八围预筛**：总值按 `HP / 3 + 其余七围之和` 理解；代码比较分子 `HP + 3 × 其余七围之和`，避免提前整除。必须严格大于 `-p`，即分子 `> 3*p`，见 [core.rs:29–40](../src/core.rs#L29-L40)。
-2. **GPU 评分粗筛**：XP 和 XD 均需可能达到各自阈值；非零阈值给 GPU 分数加 10 分余量，避免边界附近因 f32 误差过早丢弃。阈值为零时不因负分淘汰；非有限分数送主机报错，见 [mining.wgsl:343–354](../mining.wgsl#L343-L354)。
+2. **GPU 评分粗筛**：XP 和 XD 均需可能达到各自阈值；非零阈值给 GPU 分数加 10 分余量，避免边界附近因 f32 误差过早丢弃。阈值为零时不因负分淘汰；非有限分数送主机报错，见 [mining.wgsl:343–354](../shaders/mining.wgsl#L343-L354)。
 3. **两段回读**：每批清空输出头，提交计算并复制 16 字节计数头；知道候选数后，若非零，再将相应记录复制到可映射 staging buffer。`map_async`、设备等待、读取、unmap 是必要步骤，不能把 submit 当作完成。设备支持时间戳时还读取计时，见 [mining_gpu.rs:363–422](../src/mining_gpu.rs#L363-L422)、[mining_gpu.rs:493–513](../src/mining_gpu.rs#L493-L513)。
 4. **CPU 精筛**：候选距任一非零评分阈值不超过 10 时，用回传的整数属性、技能和 shadow 分子重算 f64；其余默认沿用 GPU f32 分数。最终条件是 AND：八围严格大于 p、XP 和 XD 分别按 Rust `as u32` 饱和截断后大于等于阈值。例如 4000.9 转成 4000，负分转成 0。见 [mining_gpu.rs:432–475](../src/mining_gpu.rs#L432-L475)、[core.rs:29–35](../src/core.rs#L29-L35)。
 5. **写出**：主机用批起点加记录下标恢复 ID，生成或查找名字；`--verify` 对最终 GPU 命中做完整 CPU 复核，再写 CSV。零命中仍写表头，输出文件必须是新文件。16 列依次为 `full_name,id,name,team,hp,attack,defense,speed,agility,magic,resistance,wisdom,property,xp,xd,skills`；skills 是按 ID 排序的 `id:freq` 列表。CSV 库处理逗号和引号转义，见 [main.rs:148–152](../src/main.rs#L148-L152)、[main.rs:266–304](../src/main.rs#L266-L304)、[output.rs:8–54](../src/output.rs#L8-L54)。

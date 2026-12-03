@@ -18,8 +18,8 @@ impl Kernel {
     }
     fn source(self) -> &'static str {
         match self {
-            Self::Private => include_str!("../main.wgsl"),
-            Self::Shared => include_str!("../rc4-shared.wgsl"),
+            Self::Private => include_str!("../shaders/main.wgsl"),
+            Self::Shared => include_str!("../shaders/rc4-shared.wgsl"),
         }
     }
     pub fn label(self) -> &'static str {

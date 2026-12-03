@@ -9,13 +9,6 @@ mod generate;
 mod interrupt;
 mod name;
 mod pbb;
-#[cfg_attr(feature = "cpp-pbb", allow(dead_code))]
-mod pbb_config;
-mod pbb_front;
-#[cfg_attr(feature = "cpp-pbb", allow(dead_code))]
-mod pbb_models;
-#[cfg_attr(feature = "cpp-pbb", allow(dead_code))]
-mod pbb_score;
 #[cfg(test)]
 mod reference;
 

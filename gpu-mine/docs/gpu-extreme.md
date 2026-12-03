@@ -41,7 +41,7 @@ cargo build -p gpu-mine --release --locked -j 2
 4. **压缩非零特征执行同一多项式。** 收集原顺序非零特征，按闭式索引访问原1034项权重，保留非零乘加顺序，减少GPU在零特征分支上的SIMT空转。不是简化模型或少算非零项。
 5. **实测工作组和批大小。** 32/64/128均正确，32在本机略快；大批减少同步和头回读开销。极限批输出+回读缓冲总计约176MiB，默认小批更节省资源。
 
-实现：[S-box/模型内核](../mining.wgsl)、[GPU字节编码](../generated-key.wgsl)、[模板与前缀输入](../src/gpu_input.rs)、[Host](../src/mining_gpu.rs)。
+实现：[S-box/模型内核](../shaders/mining.wgsl)、[GPU字节编码](../shaders/generated-key.wgsl)、[模板与前缀输入](../src/gpu_input.rs)、[Host](../src/mining_gpu.rs)。
 
 ### 分阶段实测
 

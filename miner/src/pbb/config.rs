@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::pbb_score::NameState;
+use super::score::NameState;
 
 pub const FAMILIES: usize = 10;
 pub const NAME_LIMIT: usize = 252;

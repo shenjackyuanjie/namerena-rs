@@ -8,9 +8,9 @@
 
 ## 一、generated-key.wgsl：生成名字的替换片段
 
-[generated-key.wgsl](../generated-key.wgsl) 不是独立计算入口：生成模式下，Rust 把它插入 [mining.wgsl](../mining.wgsl#L102-L116) 的 `KEY_BEGIN` 与 `KEY_END` 标记区间，替换原有函数，并设置 `GENERATED`；它借用正式内核已有的类型、绑定和 `shadow_byte`，并非 WGSL 的 import（[mining_gpu.rs:37–59](../src/mining_gpu.rs#L37-L59)）。上传模式保留原区间。
+[generated-key.wgsl](../shaders/generated-key.wgsl) 不是独立计算入口：生成模式下，Rust 把它插入 [mining.wgsl](../shaders/mining.wgsl#L102-L116) 的 `KEY_BEGIN` 与 `KEY_END` 标记区间，替换原有函数，并设置 `GENERATED`；它借用正式内核已有的类型、绑定和 `shadow_byte`，并非 WGSL 的 import（[mining_gpu.rs:37–59](../src/mining_gpu.rs#L37-L59)）。上传模式保留原区间。
 
-宿主为模板每个最终名字字节上传一个 u32 token：固定 UTF-8 字节为 0～255，`0x100 | n` 指向候选编码的第 n 字节。多个 `[]` 引用同一编码；Base16384 为 18 字节，两种 Base64 为 12 字节，名字最多 256 字节（[gpu_input.rs:14–38](../src/gpu_input.rs#L14-L38)）。例如 Base64 模板 `A[]!` 的 token 是 65、256～267、33。生成模式中 `names[0]` 的 `offset` 是首轮公共前缀步数而非字节地址，`length` 是名字字节数；`names[1]` 的两个字段存前缀 j 和编码编号。CPU 预跑公共前缀，第一轮从快照续算，第二轮从零开始（[gpu_input.rs:39–55](../src/gpu_input.rs#L39-L55)、[mining.wgsl:118–135](../mining.wgsl#L118-L135)）。
+宿主为模板每个最终名字字节上传一个 u32 token：固定 UTF-8 字节为 0～255，`0x100 | n` 指向候选编码的第 n 字节。多个 `[]` 引用同一编码；Base16384 为 18 字节，两种 Base64 为 12 字节，名字最多 256 字节（[gpu_input.rs:14–38](../src/gpu_input.rs#L14-L38)）。例如 Base64 模板 `A[]!` 的 token 是 65、256～267、33。生成模式中 `names[0]` 的 `offset` 是首轮公共前缀步数而非字节地址，`length` 是名字字节数；`names[1]` 的两个字段存前缀 j 和编码编号。CPU 预跑公共前缀，第一轮从快照续算，第二轮从零开始（[gpu_input.rs:39–55](../src/gpu_input.rs#L39-L55)、[mining.wgsl:118–135](../shaders/mining.wgsl#L118-L135)）。
 
 批起点拆为高低两个 u32，低位加批内编号产生进位；输入位序按 64 位大端理解，而编码结果在每个 u32 **低字节先存**，两种顺序是不同概念。举例，字节 `11 22 33 44` 打包成数值 `0x44332211`，第 2 个字节（从 0 数）是 `(word >> 16) & 255 = 0x33`。宿主会检查 ID 范围溢出（[mining_gpu.rs:323–340](../src/mining_gpu.rs#L323-L340)）。
 
@@ -158,7 +158,7 @@ fn key_byte(info: NameInfo, k: u32) -> u32 {
 
 ## 二、main.wgsl：每个候选使用私有状态的 RC4 实验
 
-[main.wgsl](../main.wgsl) 是独立实验 compute 内核，入口 `rc4_name`，每组 64 个 invocation。CPU 先算队伍状态；每个候选复制这份状态，再对 `[0] + UTF-8(name)` 做两轮 KSA，只输出完整状态盒，不进行完整测号。宿主拼接名字字节并记录偏移、长度，按四字节打包上传（[gpu.rs:211–256](../src/gpu.rs#L211-L256)）。例如名字 `A` 的密钥依次循环 0、65；空名字只有前导零。
+[main.wgsl](../shaders/main.wgsl) 是独立实验 compute 内核，入口 `rc4_name`，每组 64 个 invocation。CPU 先算队伍状态；每个候选复制这份状态，再对 `[0] + UTF-8(name)` 做两轮 KSA，只输出完整状态盒，不进行完整测号。宿主拼接名字字节并记录偏移、长度，按四字节打包上传（[gpu.rs:211–256](../src/gpu.rs#L211-L256)）。例如名字 `A` 的密钥依次循环 0、65；空名字只有前导零。
 
 ```wgsl
 // 每个候选在独立 invocation 内执行两轮名字 KSA；队伍 KSA 在 CPU 预计算一次。这是 RC4 对照实验，只回传状态，不计算完整属性、技能或模型。
@@ -243,7 +243,7 @@ fn rc4_name(@builtin(global_invocation_id) position: vec3<u32>) {
 
 ## 三、rc4-shared.wgsl：按 lane 转置的工作组状态实验
 
-[rc4-shared.wgsl](../rc4-shared.wgsl) 与上一节是互斥选择的实验内核，同样只返回两轮 KSA 状态，并非完整测号；每组 32 个 invocation。工作组数组布局是 `values[槽号 * 32 + lane]`，同槽的不同 lane 相邻。每个 invocation 只初始化、交换、读取自己的列，因此不依赖其他 lane 的数据，不需要跨 lane 的 barrier；尾组的无效 invocation 可以提前退出。若将算法改为跨列通信，就必须重新设计同步及一致控制流，不能直接沿用此提前退出方式。转置旨在减少 bank 冲突，实际效果取决于硬件；该实现要求至少 32 KiB 工作组存储（[gpu.rs:76–83](../src/gpu.rs#L76-L83)）。
+[rc4-shared.wgsl](../shaders/rc4-shared.wgsl) 与上一节是互斥选择的实验内核，同样只返回两轮 KSA 状态，并非完整测号；每组 32 个 invocation。工作组数组布局是 `values[槽号 * 32 + lane]`，同槽的不同 lane 相邻。每个 invocation 只初始化、交换、读取自己的列，因此不依赖其他 lane 的数据，不需要跨 lane 的 barrier；尾组的无效 invocation 可以提前退出。若将算法改为跨列通信，就必须重新设计同步及一致控制流，不能直接沿用此提前退出方式。转置旨在减少 bank 冲突，实际效果取决于硬件；该实现要求至少 32 KiB 工作组存储（[gpu.rs:76–83](../src/gpu.rs#L76-L83)）。
 
 ```wgsl
 // 32 个候选共享一块 32KiB workgroup 状态，每列属于一个 invocation。

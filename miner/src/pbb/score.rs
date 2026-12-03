@@ -2,8 +2,8 @@
 //!
 //! 用于对通过 Q 门筛选的候选（约 0.01%）以及 `--cpu-path scalar` 基线进行严格浮点精算。
 
-use crate::pbb_config::{FAMILIES, Launch, NAME_LIMIT, Rules};
-use crate::pbb_models::{
+use super::config::{FAMILIES, Launch, NAME_LIMIT, Rules};
+use super::models::{
     FAM_GATE, GATE_SK_A, GATE_SK_B, GATE_SK_C, GATE_SK_TA, GATE_SK_TB, GATE_SK_TC, MODEL_CP0, MODEL_CQD0, MODEL_CQD3, MODEL_FP0,
     MODEL_FS0, MODEL_PD0, MODEL_PJ0, MODEL_PP0, MODEL_QD0, MODEL_QP0, MODEL_WC0, POLY_TABLE_1124,
 };

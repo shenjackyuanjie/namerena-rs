@@ -138,7 +138,7 @@ CSV 固定 16 列：full_name,id,name,team,hp,attack,defense,speed,agility,magic
 
 ## 测试与实现
 
-主要实现：[CPU 完整金标准](src/core.rs)、[GPU 内核](mining.wgsl)、[GPU Host 与压缩回读](src/mining_gpu.rs)、[并行工作池](src/pool.rs)、[输入与区间](src/input.rs)、[输出](src/output.rs)、[真实 CLI 测试](tests/cli.rs)。
+主要实现：[CPU 完整金标准](src/core.rs)、[GPU 内核](shaders/mining.wgsl)、[GPU Host 与压缩回读](src/mining_gpu.rs)、[并行工作池](src/pool.rs)、[输入与区间](src/input.rs)、[输出](src/output.rs)、[真实 CLI 测试](tests/cli.rs)。
 
 当前 GPU 包默认测试 **43 项通过、5 项硬件测试默认忽略**；这5项已另外串行启用，均通过。严格 Clippy（-D warnings）和 Release 构建通过。CPU miner 的独立测试、历史模型断言与优化结果单独报告。
 

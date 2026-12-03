@@ -2,6 +2,14 @@
 
 #![cfg_attr(feature = "cpp-pbb", allow(dead_code, unused_imports))]
 
+#[cfg_attr(feature = "cpp-pbb", allow(dead_code))]
+mod config;
+mod front;
+#[cfg_attr(feature = "cpp-pbb", allow(dead_code))]
+mod models;
+#[cfg_attr(feature = "cpp-pbb", allow(dead_code))]
+mod score;
+
 use std::{
     cell::UnsafeCell,
     fs::{self, File},
@@ -14,15 +22,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    interrupt,
-    pbb_config::{
+use self::{
+    config::{
         FAMILY_NAMES, Launch, NAME_LIMIT, Options, fill_decode, load_fill, make_fill, make_name, parse_arguments, parse_rules,
         prepare_launch,
     },
-    pbb_front::{Front, FrontScratch, W as FRONT_WIDTH},
-    pbb_score::{Counts, NameState, Record, ScorePlan, gate_level_of, score_full, score_output_keep, selection, wire},
+    front::{Front, FrontScratch, W as FRONT_WIDTH},
+    score::{Counts, NameState, Record, ScorePlan, gate_level_of, score_full, score_output_keep, selection, wire},
 };
+use crate::interrupt;
 
 const K_SPIN_LIMIT: u32 = 4096;
 const K_DYNAMIC_CHUNK: u32 = 4096; // front_width (8) 的整数倍

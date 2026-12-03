@@ -41,7 +41,7 @@ impl GpuOptions {
     }
     fn shader_source(self, generated: Option<&GpuInput>, tiled: bool) -> Result<String, String> {
         let bytes = self.shared_bytes()?;
-        let mut source = include_str!("../mining.wgsl")
+        let mut source = include_str!("../shaders/mining.wgsl")
             .replace(
                 "const LANES: u32 = 32u;",
                 &format!("const LANES: u32 = {}u;", self.workgroup_size),
@@ -60,7 +60,7 @@ impl GpuOptions {
             source = source.replace("const GENERATED: bool = false;", "const GENERATED: bool = true;");
             let (before, rest) = source.split_once("// KEY_BEGIN").ok_or("着色器缺少KEY_BEGIN")?;
             let (_, after) = rest.split_once("// KEY_END").ok_or("着色器缺少KEY_END")?;
-            source = format!("{before}{}\n{after}", include_str!("../generated-key.wgsl"));
+            source = format!("{before}{}\n{after}", include_str!("../shaders/generated-key.wgsl"));
             if let Some(cycle) = (self.sbox == SboxLayout::Packed).then(|| cycle_shader(input)).flatten() {
                 let (left, tail) = source.split_once("// GENERATED_CYCLE_BEGIN").ok_or("着色器缺少键环起始标记")?;
                 let (_, right) = tail.split_once("// GENERATED_CYCLE_END").ok_or("着色器缺少键环结束标记")?;
@@ -90,7 +90,7 @@ fn cycle_shader(input: &GpuInput) -> Option<String> {
         .map(literal).collect::<String>();
     let suffix = map[end..].iter().copied().enumerate()
         .map(|(k, byte)| literal((end + 1 + k, byte))).collect::<String>();
-    Some(include_str!("../generated-cycle.wgsl")
+    Some(include_str!("../shaders/generated-cycle.wgsl")
         .replace("/* KSA_FIRST */", &format!("{}u", first + 1))
         .replace("/* KSA_LEN */", &format!("{}u", input.name_len + 1))
         .replace("/* KSA_PREFIX */", &prefix).replace("/* KSA_SUFFIX */", &suffix))

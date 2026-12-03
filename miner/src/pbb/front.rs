@@ -7,8 +7,8 @@
 
 use core::arch::x86_64::*;
 
-use crate::pbb_config::{FillSlot, Launch, NAME_LIMIT, Shuffle, plain_run, shuffle_id_dir};
-use crate::pbb_score::gate_level_of;
+use super::config::{FillSlot, Launch, NAME_LIMIT, Shuffle, plain_run, shuffle_id_dir};
+use super::score::gate_level_of;
 
 /// 一次 `levels` 调用处理的候选数（= `front_width`）。
 pub const W: usize = 8;
@@ -86,8 +86,8 @@ fn shuffle_id(s: &Shuffle, id: u64) -> u64 { shuffle_id_dir::<false>(s, id) }
 #[inline(always)]
 fn plain_lanes_scalar(v: u64, fills: &mut [u64; NAME_LIMIT], lane: usize) {
     let shift = lane * 8;
-    for (i, cp) in crate::pbb_config::plain_points(v).into_iter().enumerate() {
-        let [b0, b1, b2] = crate::pbb_config::point_bytes(cp);
+    for (i, cp) in super::config::plain_points(v).into_iter().enumerate() {
+        let [b0, b1, b2] = super::config::point_bytes(cp);
         fills[3 * i] |= (b0 as u64) << shift;
         fills[3 * i + 1] |= (b1 as u64) << shift;
         fills[3 * i + 2] |= (b2 as u64) << shift;
@@ -933,7 +933,7 @@ mod ffi {
     use core::ffi::c_void;
     use core::ptr;
 
-    use crate::pbb_config::{FillSlot, Launch, NAME_LIMIT, Rules, Shuffle};
+    use super::super::config::{FillSlot, Launch, NAME_LIMIT, Rules, Shuffle};
 
     use super::{Front, FrontScratch, W};
 

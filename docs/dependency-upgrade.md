@@ -37,7 +37,7 @@
 - [CPU CLI](../miner/src/main.rs) 原先将 `-d` 同时用于 XD 阈值和 debug，现保留 `-d/--xd-exp`，debug 改为仅 `--debug`；增加完整示例参数解析测试。
 - [名字生成](../miner/src/generate.rs) 增加 Base64 标准/URL 字母表、大端字节、padding 和中文模板多占位符测试，确保依赖更新不改变名字编码。
 - [GPU 宿主](../gpu-mine/src/main.rs) 适配 `request_adapter` 的 Result、单参数 `request_device` 与描述符默认值、计算管线的可选入口/编译选项/cache、ErrorScopeGuard、PollType 及映射视图的 Result。错误返回非零退出码。
-- [GPU 着色器](../gpu-mine/main.wgsl) 与宿主统一使用 u32 输入，补齐名字长度/字节绑定、独立 storage 输出与 staging 回读，修复名字 RC4 的字节来源和前导零周期。仍只返回两轮 RC4 置换状态，不包含完整属性、技能或筛选。
+- [GPU 着色器](../gpu-mine/shaders/main.wgsl) 与宿主统一使用 u32 输入，补齐名字长度/字节绑定、独立 storage 输出与 staging 回读，修复名字 RC4 的字节来源和前导零周期。仍只返回两轮 RC4 置换状态，不包含完整属性、技能或筛选。
 - 内嵌 WGSL，运行不依赖当前目录；修复 `chunks_exact` 丢尾批，回读仅保留真实名字；增加 UTF-8 字节长度验证、5 项默认测试和 1 项手动 GPU/CPU 对照测试。保留 16×16 工作组形状，不做 GPU 调参。
 
 ## 验证方法
