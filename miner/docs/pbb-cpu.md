@@ -1,11 +1,11 @@
-# PBB：CPU 测号与 CUDA 多长度前核
+# PBB：纯 Rust CPU 测号与 CUDA 多长度前核
 
 ## 构建和使用
 
-在 x86-64 上启用 `native-pbb` 编译特性。它需要 C++17 工具链与原版 PBB 评分头，默认查找仓库旁的 `PBB/source/pbb/native/src`，可以用环境变量 `PBB_SOURCE_DIR` 覆盖。原先的 XP/XD 入口和默认构建不受影响。
+`tswn pbb` 默认使用纯 Rust 实现（无 C++ 编译或 `PBB_SOURCE_DIR` / `gpu-mine` 依赖）；原先的 XP/XD 入口不受影响。如需与旧版 C++ 精算/调度后端做 A/B 对照，可额外启用 `--features cpp-pbb`（需要 C++17 与 `PBB/source/pbb/native/src`）。
 
 ~~~powershell
-cargo build -p tswn --bin tswn --features native-pbb --release --locked
+cargo build -p tswn --bin tswn --release --locked
 $exe = './target/release/tswn.exe'
 $plan = './gpu-mine/benchmarks/pbb-cuda/fixtures/football-real.kv'
 & $exe pbb --mine --out target/pbb-cpu-demo --plan $plan --start 460745962 --count 65537 --threads 6
@@ -17,7 +17,7 @@ $fill = & $exe pbb --encode-id 4294967296 --shuffle mix --seed 0
 
 - 默认 `--cpu-path fast`；`--cpu-path scalar` 使用原版标量作为基线。
 - `--validate N` 逐 ID 对照原版 Q 门档位、属性、技能、各族评分、潜力和输出集合，内部双跑；不用于吞吐计时。
-- 默认由纯 Rust 前核（`miner/src/pbb_front.rs`）负责一阶 Q 门筛选（99.99% 候选全程零 C++ 调用），仅过 Q 门候选进入本机原版 C++ 评分头做完整浮点评分；可通过环境变量 `TSWN_PBB_FRONT=rust|cpp|scalar` 在同一二进制内做 A/B 对照，不依赖 CUDA 或 Vulkan。
+- 默认由纯 Rust 前核（`miner/src/pbb_front.rs`）负责一阶 Q 门筛选，过 Q 门候选直接进入纯 Rust 精算引擎（`miner/src/pbb_score.rs`）做严格浮点评分；可通过环境变量 `TSWN_PBB_FRONT=rust|scalar`（以及 `--cpu-path fast|scalar`）在同一二进制内做 A/B 对照，全程零 C++、零 CUDA/Vulkan 依赖。
 
 ## 保留的优化
 

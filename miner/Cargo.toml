@@ -33,7 +33,8 @@ cc = { version = "1", optional = true }
 [features]
 default = ["simd"]
 simd = []
-native-pbb = ["dep:cc"]
+# 可选 C++ PBB 后端用于 A/B 对照；默认纯 Rust PBB 不依赖 C++ 或 GPU 目录。
+cpp-pbb = ["dep:cc"]
 
 [[bin]]
 name = "xp2"

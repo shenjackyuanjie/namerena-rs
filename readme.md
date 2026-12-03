@@ -16,10 +16,10 @@ cargo build -p tswn --release --locked
 ./target/release/tswn.exe --team shenjack -t 6 -b 10000 -p 550 -x 4000 -d 5000
 ~~~
 
-通过 `--help` 查看现有 XP/XD 参数。PBB 另走子命令，不改变以上参数和输出。
+通过 `--help` 查看现有 XP/XD 参数。PBB 另走子命令（默认纯 Rust 内置，无需 C++ 工具链或 GPU 依赖；另可选 `--features cpp-pbb` 启用旧 C++ 后端做对照），不改变以上参数和输出。
 
 ~~~powershell
-cargo build -p tswn --release --locked --features native-pbb
+cargo build -p tswn --bin tswn --release --locked
 ./target/release/tswn.exe pbb --help
 ~~~
 

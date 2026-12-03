@@ -1,9 +1,9 @@
 fn main() {
-    #[cfg(feature = "native-pbb")]
+    #[cfg(feature = "cpp-pbb")]
     build_pbb();
 }
 
-#[cfg(feature = "native-pbb")]
+#[cfg(feature = "cpp-pbb")]
 fn build_pbb() {
     use std::{env, fs, path::PathBuf};
 
@@ -14,7 +14,7 @@ fn build_pbb() {
     let shared = root.join("../gpu-mine/benchmarks/pbb-cuda");
     let local = root.join("native");
     let arch = env::var("CARGO_CFG_TARGET_ARCH").unwrap();
-    assert_eq!(arch, "x86_64", "native-pbb 目前需要 x86-64");
+    assert_eq!(arch, "x86_64", "cpp-pbb 目前需要 x86-64");
     assert!(
         upstream.join("scoring_1124.hpp").is_file(),
         "未找到原版 PBB 评分头。请设置 PBB_SOURCE_DIR 指向 PBB 的 native/src（当前为 {}）",

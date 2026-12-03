@@ -3,18 +3,15 @@
 //! 管道：ID 置换 → 五字 UTF-8 键字直出（SSE2/AVX2）→ 双轮 KSA（8 路交错 `[u64; 256]`）→
 //! AVX2 保留区转置 → 属性窗口压缩（AVX2 + BMI2 `pdep/pext`）→ 四平面整数门控 + 29 路排序网络。
 //! 收不齐 31 项属性的极少数候选（实测 1e-5 量级）在 Rust 内按原版完整排列复核，
-//! 因此 C++ 侧只在过门（1/2 档）候选上做 1124 维浮点精算 + CLI/CSV。
-//!
-//! 数据面直接读取 C++ 的 `Launch`（`gpu-mine/benchmarks/pbb-cuda/pbb-bench-types.hpp`），
-//! 布局由 `tswn_rust_launch_size()` 与 C++ 侧 `sizeof(Launch)` 在初始化时核对。
+//! 过门（1/2 档）候选交给 `pbb_score` 做 1124 维严格浮点精算。
 
 use core::arch::x86_64::*;
-use core::ffi::c_void;
-use core::ptr;
 
-/// 一次 `levels` 调用处理的候选数（= C++ 侧 `front_width`）。
+use crate::pbb_config::{FillSlot, Launch, NAME_LIMIT, Shuffle, plain_run, shuffle_id_dir};
+use crate::pbb_score::gate_level_of;
+
+/// 一次 `levels` 调用处理的候选数（= `front_width`）。
 pub const W: usize = 8;
-const NAME_LIMIT: usize = 252;
 /// 属性压缩只看前 `SLOT_LIMIT` 槽（必须是 8 的倍数，最大 96）。
 const SLOT_LIMIT: usize = 80;
 /// 保留区解交错后每路缓存大小（向上取整到 32 字节对齐，供 AVX2 安全读入）。
@@ -31,70 +28,21 @@ struct AlignedBox([u64; 256]);
 #[repr(C, align(32))]
 struct Unwoven([[u8; UNWEAVE_STRIDE]; W]);
 
-// ===== 与 pbb-bench-types.hpp 逐字段对齐 =====
-
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct FillSlot {
-    pub offset: u32,
-    pub width: u32,
-    pub radix: u32,
-    pub table: u32,
+/// 工作线程复用的暂存缓冲，避免每批重复清零。
+pub struct FrontScratch {
+    fills0: [u64; NAME_LIMIT],
+    fills1: [u64; NAME_LIMIT],
+    unwoven: Unwoven,
 }
 
-#[repr(C)]
-pub struct Rules {
-    pub enabled: [i32; 10],
-    pub order: [i32; 10],
-    pub minimum: [i32; 10],
-    pub potential: [i32; 10],
-    pub norder: i32,
-    pub any: i32,
-    pub any_gate: i32,
-    pub collect_mode: i32,
-    pub eight: i32,
-    pub seven: i32,
-    pub hp398: i32,
-    pub floor: i32,
-}
-
-#[repr(C)]
-pub struct Launch {
-    pub rules: Rules,
-    pub prefix: [u8; NAME_LIMIT],
-    pub suffix: [u8; NAME_LIMIT],
-    pub prefix_len: i32,
-    pub suffix_len: i32,
-    pub name_len: i32,
-    pub fill_len: i32,
-    pub fill_seed: u64,
-    pub fill_domain: u64,
-    pub fill_shuffle: u32,
-    pub fill_shift: u32,
-    pub fill_mask_lo: u32,
-    pub fill_mask_hi: u32,
-    pub fill_slots_count: u32,
-    pub fill_data_count: u32,
-    pub fill_slots: *const FillSlot,
-    pub fill_data: *const u32,
-    pub team_box: [u8; 256],
-    pub prefix_box: [u8; 256],
-    pub i_pre: u8,
-    pub j_pre: u8,
-    pub s_pre: u8,
-}
-
-const _: () = assert!(core::mem::size_of::<FillSlot>() == 16);
-const _: () = assert!(core::mem::size_of::<Rules>() == 192);
-
-/// 编号置换参数快照，创建时读一次。
-#[derive(Clone, Copy)]
-struct Shuffle {
-    kind: u32,
-    seed: u64,
-    domain: u64,
-    shift: u32,
-    mask: u64,
+impl Default for FrontScratch {
+    fn default() -> Self {
+        Self {
+            fills0: [0u64; NAME_LIMIT],
+            fills1: [0u64; NAME_LIMIT],
+            unwoven: Unwoven([[0u8; UNWEAVE_STRIDE]; W]),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -129,84 +77,17 @@ pub struct Front {
     avx2: bool,
 }
 
-// ===== 编号置换 =====
+// ===== 编号置换与键字生成 =====
 
 #[inline(always)]
-fn fill_hash(mut x: u32) -> u32 {
-    x = (x ^ (x >> 16)).wrapping_mul(0x7feb_352d);
-    x = (x ^ (x >> 15)).wrapping_mul(0x846c_a68b);
-    x ^ (x >> 16)
-}
-
-#[inline(always)]
-fn shuffle_id(s: &Shuffle, mut id: u64) -> u64 {
-    if s.kind == 0 {
-        return id;
-    }
-    loop {
-        id = match s.kind {
-            1 => {
-                let x = id.wrapping_add(s.seed) & s.mask;
-                let x = (x ^ (x >> s.shift)).wrapping_mul(0x9e37_79b1) & s.mask;
-                let x = (x ^ (x >> s.shift)).wrapping_mul(0x85eb_ca77) & s.mask;
-                x ^ (x >> s.shift)
-            }
-            2 => id.wrapping_mul(0x9e37_79b1).wrapping_add(s.seed) & s.mask,
-            _ => {
-                let ml = ((1u64 << s.shift) - 1) as u32;
-                let mr = (s.mask >> s.shift) as u32;
-                let s0 = s.seed as u32;
-                let s1 = (s.seed >> 32) as u32;
-                let mut l = (id as u32) & ml;
-                let mut r = (id >> s.shift) as u32;
-                l ^= fill_hash(r.wrapping_add(s0)) & ml;
-                r ^= fill_hash(l.wrapping_add(s1)) & mr;
-                l ^= fill_hash(r.wrapping_add(s1).wrapping_add(0x9e37_79b9)) & ml;
-                r ^= fill_hash(l.wrapping_add(s0).wrapping_add(0x3c6e_f372)) & mr;
-                ((r as u64) << s.shift) | ((l as u64) & s.mask)
-            }
-        };
-        if s.domain == 0 || id < s.domain {
-            return id;
-        }
-    }
-}
-
-/// 五字 Base16384 填充的 5 个码点。
-#[inline(always)]
-fn plain_points(v: u64) -> [u32; 5] {
-    [
-        0x4e00 + ((v >> 50) & 0x3fff) as u32,
-        0x4e00 + ((v >> 36) & 0x3fff) as u32,
-        0x4e00 + ((v >> 22) & 0x3fff) as u32,
-        0x4e00 + ((v >> 8) & 0x3fff) as u32,
-        0x4e00 + (((v & 0xff) << 6) as u32),
-    ]
-}
-
-#[inline(always)]
-fn point_bytes(c: u32) -> [u8; 3] {
-    [
-        (0xe0 | (c >> 12)) as u8,
-        (0x80 | ((c >> 6) & 63)) as u8,
-        (0x80 | (c & 63)) as u8,
-    ]
-}
-
-/// 单候选连续 15 字节填充（回退路径构造真名字时用）。
-#[inline(always)]
-fn plain_run(v: u64, out: &mut [u8]) {
-    for (i, cp) in plain_points(v).into_iter().enumerate() {
-        out[3 * i..3 * i + 3].copy_from_slice(&point_bytes(cp));
-    }
-}
+fn shuffle_id(s: &Shuffle, id: u64) -> u64 { shuffle_id_dir::<false>(s, id) }
 
 /// 标量写入单路 15 字节键字到交错 `fills: [u64; NAME_LIMIT]`。
 #[inline(always)]
 fn plain_lanes_scalar(v: u64, fills: &mut [u64; NAME_LIMIT], lane: usize) {
     let shift = lane * 8;
-    for (i, cp) in plain_points(v).into_iter().enumerate() {
-        let [b0, b1, b2] = point_bytes(cp);
+    for (i, cp) in crate::pbb_config::plain_points(v).into_iter().enumerate() {
+        let [b0, b1, b2] = crate::pbb_config::point_bytes(cp);
         fills[3 * i] |= (b0 as u64) << shift;
         fills[3 * i + 1] |= (b1 as u64) << shift;
         fills[3 * i + 2] |= (b2 as u64) << shift;
@@ -223,12 +104,7 @@ unsafe fn pack_bytes_sse2(left: __m128i, right: __m128i) -> u64 {
 
 #[target_feature(enable = "sse2")]
 #[inline]
-unsafe fn emit_utf8_sse2<const LAST: bool>(
-    fills: &mut [u64; NAME_LIMIT],
-    at: usize,
-    a: __m128i,
-    b: __m128i,
-) {
+unsafe fn emit_utf8_sse2<const LAST: bool>(fills: &mut [u64; NAME_LIMIT], at: usize, a: __m128i, b: __m128i) {
     unsafe {
         let base = _mm_set1_epi32(0x4e00);
         let mask = _mm_set1_epi32(63);
@@ -300,136 +176,6 @@ unsafe fn plain_batch_sse2(vals: &[u64; W], fills: &mut [u64; NAME_LIMIT]) {
     }
 }
 
-// ===== 门控常量（与 scoring_1124.hpp 一致）=====
-
-const P_MAX: i32 = 63;
-const X0_MAX: i32 = 406;
-
-const F_W0: i32 = 431;
-const F_W1: i32 = 813;
-const F_W2: i32 = 807;
-const F_W3: i32 = 1000;
-const F_W4: i32 = 989;
-const F_W5: i32 = 812;
-const F_W6: i32 = 966;
-const F_W7: i32 = 924;
-const F_TH: i32 = 451_667;
-
-const R_W0: i32 = 372;
-const R_W1: i32 = 326;
-const R_W2: i32 = 791;
-const R_W3: i32 = 1000;
-const R_W4: i32 = 542;
-const R_W5: i32 = 562;
-const R_W6: i32 = 906;
-const R_W7: i32 = 928;
-const R_TH: i32 = 331_652;
-
-const S_W0: i32 = 215;
-const S_W1: i32 = 44;
-const S_W2: i32 = 486;
-const S_W3: i32 = 815;
-const S_W4: i32 = 74;
-const S_W5: i32 = 86;
-const S_W6: i32 = 563;
-const S_W7: i32 = 1000;
-const S_TH: i32 = 204_325;
-
-const T_W0: i32 = 51;
-const T_W1: i32 = 54;
-const T_W2: i32 = 372;
-const T_W3: i32 = 750;
-const T_W4: i32 = -282;
-const T_W5: i32 = 42;
-const T_W6: i32 = 12;
-const T_W7: i32 = 1000;
-const T_TH: i32 = 125_128;
-
-const fn pos(w: i32) -> i32 {
-    if w > 0 { w } else { 0 }
-}
-
-const F_REM2: i32 = F_W1 * P_MAX + F_W4 * P_MAX + F_W5 * P_MAX + F_W0 * X0_MAX;
-const R_REM2: i32 = R_W1 * P_MAX + R_W4 * P_MAX + R_W5 * P_MAX + R_W0 * X0_MAX;
-const S_REM2: i32 =
-    pos(S_W1) * P_MAX + pos(S_W4) * P_MAX + pos(S_W5) * P_MAX + pos(S_W0) * X0_MAX;
-const T_REM2: i32 =
-    pos(T_W1) * P_MAX + pos(T_W4) * P_MAX + pos(T_W5) * P_MAX + pos(T_W0) * X0_MAX;
-const F_REM3: i32 = F_W0 * X0_MAX;
-const R_REM3: i32 = R_W0 * X0_MAX;
-const S_REM3: i32 = pos(S_W0) * X0_MAX;
-const T_REM3: i32 = pos(T_W0) * X0_MAX;
-
-#[inline(always)]
-fn median(a: u8, b: u8, c: u8) -> u8 {
-    a.max(b).min(c).max(a.min(b))
-}
-
-#[inline(always)]
-fn cswap(b: &mut [u8; 10], i: usize, j: usize) {
-    let (x, y) = (b[i], b[j]);
-    b[i] = x.min(y);
-    b[j] = x.max(y);
-}
-
-/// 29 次比较交换的升序排序网络，与 `sort10_net` 逐值等价。
-#[inline(always)]
-fn sort10_net(b: &mut [u8; 10]) {
-    const PAIRS: [(usize, usize); 29] = [
-        (0, 5), (1, 6), (2, 7), (3, 8), (4, 9),
-        (0, 3), (1, 4), (5, 8), (6, 9),
-        (0, 2), (3, 6), (7, 9),
-        (0, 1), (2, 4), (5, 7), (8, 9),
-        (1, 2), (3, 5), (4, 6), (7, 8),
-        (1, 3), (2, 5), (4, 7), (6, 8),
-        (2, 3), (6, 7),
-        (3, 4), (5, 6),
-        (4, 5),
-    ];
-    for (i, j) in PAIRS {
-        cswap(b, i, j);
-    }
-}
-
-/// 四平面整数门控：0 淘汰 / 1 PRE / 2 FREE。与 `gate_level_of` 判定逐位一致。
-#[inline(always)]
-fn gate_level_of(nb: &[u8; 48]) -> u8 {
-    let p7 = median(nb[28], nb[29], nb[30]) as i32;
-    if p7 < 27 {
-        return 0;
-    }
-    let p2 = median(nb[13], nb[14], nb[15]) as i32;
-    let p3 = median(nb[16], nb[17], nb[18]) as i32;
-    let p6 = median(nb[25], nb[26], nb[27]) as i32;
-    let fa = F_W7 * p7 + F_W2 * p2 + F_W3 * p3 + F_W6 * p6;
-    let ra = R_W7 * p7 + R_W2 * p2 + R_W3 * p3 + R_W6 * p6;
-    let sa = S_W7 * p7 + S_W2 * p2 + S_W3 * p3 + S_W6 * p6;
-    let ta = T_W7 * p7 + T_W2 * p2 + T_W3 * p3 + T_W6 * p6;
-    if fa + F_REM2 < F_TH && ra + R_REM2 < R_TH && sa + S_REM2 < S_TH && ta + T_REM2 < T_TH {
-        return 0;
-    }
-    let p1 = median(nb[10], nb[11], nb[12]) as i32;
-    let p4 = median(nb[19], nb[20], nb[21]) as i32;
-    let p5 = median(nb[22], nb[23], nb[24]) as i32;
-    let fb = fa + F_W1 * p1 + F_W4 * p4 + F_W5 * p5;
-    let rb = ra + R_W1 * p1 + R_W4 * p4 + R_W5 * p5;
-    let sb = sa + S_W1 * p1 + S_W4 * p4 + S_W5 * p5;
-    let tb = ta + T_W1 * p1 + T_W4 * p4 + T_W5 * p5;
-    if fb + F_REM3 < F_TH && rb + R_REM3 < R_TH && sb + S_REM3 < S_TH && tb + T_REM3 < T_TH {
-        return 0;
-    }
-    let mut b: [u8; 10] = nb[..10].try_into().unwrap();
-    sort10_net(&mut b);
-    let x0 = 154 + b[3] as i32 + b[4] as i32 + b[5] as i32 + b[6] as i32;
-    if fb + F_W0 * x0 >= F_TH {
-        return 2;
-    }
-    if rb + R_W0 * x0 >= R_TH || sb + S_W0 * x0 >= S_TH || tb + T_W0 * x0 >= T_TH {
-        return 1;
-    }
-    0
-}
-
 /// 标量属性压缩（无 AVX2/BMI2 时的回退，逐位等价）。
 fn gate_scalar(sbox: &[u8]) -> Option<u8> {
     let mut attrs = [0u8; 48];
@@ -469,10 +215,7 @@ unsafe fn gate_avx2(sbox: &[u8; UNWEAVE_STRIDE]) -> Option<u8> {
             let x = _mm256_load_si256(sbox.as_ptr().add(blk * 32).cast());
             let lo = _mm256_mullo_epi16(x, mul);
             let hi = _mm256_mullo_epi16(_mm256_srli_epi16(x, 8), mul);
-            let window = _mm256_add_epi8(
-                _mm256_or_si256(_mm256_and_si256(lo, low_mask), _mm256_slli_epi16(hi, 8)),
-                add71,
-            );
+            let window = _mm256_add_epi8(_mm256_or_si256(_mm256_and_si256(lo, low_mask), _mm256_slli_epi16(hi, 8)), add71);
             let bytes = _mm256_and_si256(_mm256_add_epi8(window, add89), mask63);
             _mm256_storeu_si256(raw.as_mut_ptr().cast(), bytes);
             !(_mm256_movemask_epi8(window) as u32)
@@ -589,14 +332,8 @@ unsafe fn exchange_dual<const CROP: bool>(
     unsafe {
         let a0 = *b0.get_unchecked(i);
         let a1 = *b1.get_unchecked(i);
-        let n0 = _mm_add_epi8(
-            *j0,
-            _mm_add_epi8(_mm_cvtsi64_si128(a0 as i64), _mm_cvtsi64_si128(k0 as i64)),
-        );
-        let n1 = _mm_add_epi8(
-            *j1,
-            _mm_add_epi8(_mm_cvtsi64_si128(a1 as i64), _mm_cvtsi64_si128(k1 as i64)),
-        );
+        let n0 = _mm_add_epi8(*j0, _mm_add_epi8(_mm_cvtsi64_si128(a0 as i64), _mm_cvtsi64_si128(k0 as i64)));
+        let n1 = _mm_add_epi8(*j1, _mm_add_epi8(_mm_cvtsi64_si128(a1 as i64), _mm_cvtsi64_si128(k1 as i64)));
         *j0 = n0;
         *j1 = n1;
         let x0 = _mm_cvtsi128_si64(n0) as u64;
@@ -708,10 +445,7 @@ fn ksa_dual<const CROP: bool>(
 unsafe fn exchange<const CROP: bool>(box_words: &mut [u64; 256], j: &mut __m128i, i: usize, key: u64) {
     unsafe {
         let a = *box_words.get_unchecked(i);
-        let next = _mm_add_epi8(
-            *j,
-            _mm_add_epi8(_mm_cvtsi64_si128(a as i64), _mm_cvtsi64_si128(key as i64)),
-        );
+        let next = _mm_add_epi8(*j, _mm_add_epi8(_mm_cvtsi64_si128(a as i64), _mm_cvtsi64_si128(key as i64)));
         *j = next;
         let x = _mm_cvtsi128_si64(next) as u64;
 
@@ -810,11 +544,7 @@ fn build_plan(
                 i += 1;
                 k = 0;
             } else {
-                let b = if k < prefix_len {
-                    prefix[k]
-                } else {
-                    suffix[k - end_fill]
-                };
+                let b = if k < prefix_len { prefix[k] } else { suffix[k - end_fill] };
                 fixed[i] = (b as u64).wrapping_mul(0x0101_0101_0101_0101);
                 i += 1;
                 k += 1;
@@ -834,11 +564,11 @@ fn build_plan(
 }
 
 impl Front {
-    fn new(launch: &Launch) -> Self {
-        let fill_len = launch.fill_len.max(0) as usize;
-        let prefix_len = launch.prefix_len.max(0) as usize;
-        let suffix_len = launch.suffix_len.max(0) as usize;
-        let name_len = launch.name_len.max(0) as usize;
+    pub fn new(launch: &Launch) -> Self {
+        let fill_len = launch.fill_len;
+        let prefix_len = launch.prefix_len;
+        let suffix_len = launch.suffix_len;
+        let name_len = launch.name_len;
         let end_fill = prefix_len + fill_len;
 
         let mut initial_words = [0u64; 256];
@@ -883,20 +613,8 @@ impl Front {
             tail_start,
         );
 
-        let slots = if launch.fill_slots_count == 0 || launch.fill_slots.is_null() {
-            Box::new([])
-        } else {
-            unsafe { core::slice::from_raw_parts(launch.fill_slots, launch.fill_slots_count as usize) }
-                .to_vec()
-                .into_boxed_slice()
-        };
-        let data = if launch.fill_data_count == 0 || launch.fill_data.is_null() {
-            Box::new([])
-        } else {
-            unsafe { core::slice::from_raw_parts(launch.fill_data, launch.fill_data_count as usize) }
-                .to_vec()
-                .into_boxed_slice()
-        };
+        let slots = launch.fill_slots.clone().into_boxed_slice();
+        let data = launch.fill_data.clone().into_boxed_slice();
 
         Self {
             initial: AlignedBox(initial_words),
@@ -914,19 +632,12 @@ impl Front {
             first: first.into_boxed_slice(),
             head: head.into_boxed_slice(),
             tail: tail.into_boxed_slice(),
-            shuffle: Shuffle {
-                kind: launch.fill_shuffle,
-                seed: launch.fill_seed,
-                domain: launch.fill_domain,
-                shift: launch.fill_shift.clamp(1, 63),
-                mask: ((launch.fill_mask_hi as u64) << 32) | launch.fill_mask_lo as u64,
-            },
+            shuffle: launch.shuffle,
             plain_fill: slots.is_empty() && fill_len == 15,
             slots,
             data,
             fill_len,
-            avx2: std::arch::is_x86_feature_detected!("avx2")
-                && std::arch::is_x86_feature_detected!("bmi2"),
+            avx2: std::arch::is_x86_feature_detected!("avx2") && std::arch::is_x86_feature_detected!("bmi2"),
         }
     }
 
@@ -1007,13 +718,7 @@ impl Front {
     }
 
     #[inline(always)]
-    fn levels_with_scratch(
-        &self,
-        id: u64,
-        out: &mut [u32; W],
-        fills: &mut [u64; NAME_LIMIT],
-        unwoven: &mut Unwoven,
-    ) {
+    fn levels_with_scratch(&self, id: u64, out: &mut [u32; W], fills: &mut [u64; NAME_LIMIT], unwoven: &mut Unwoven) {
         let mut boxes = self.initial;
         self.fill_batch(id, fills);
 
@@ -1058,11 +763,38 @@ impl Front {
         let init_j = unsafe { _mm_set1_epi8(self.s_pre as i8) };
         let mut c0 = init_j;
         let mut c1 = init_j;
-        ksa_dual::<false>(&mut b0.0, &mut c0, fills0, &mut b1.0, &mut c1, fills1, &self.first, &self.fixed_first);
+        ksa_dual::<false>(
+            &mut b0.0,
+            &mut c0,
+            fills0,
+            &mut b1.0,
+            &mut c1,
+            fills1,
+            &self.first,
+            &self.fixed_first,
+        );
         c0 = unsafe { _mm_setzero_si128() };
         c1 = c0;
-        ksa_dual::<false>(&mut b0.0, &mut c0, fills0, &mut b1.0, &mut c1, fills1, &self.head, &self.fixed_second);
-        ksa_dual::<true>(&mut b0.0, &mut c0, fills0, &mut b1.0, &mut c1, fills1, &self.tail, &self.fixed_second);
+        ksa_dual::<false>(
+            &mut b0.0,
+            &mut c0,
+            fills0,
+            &mut b1.0,
+            &mut c1,
+            fills1,
+            &self.head,
+            &self.fixed_second,
+        );
+        ksa_dual::<true>(
+            &mut b0.0,
+            &mut c0,
+            fills0,
+            &mut b1.0,
+            &mut c1,
+            fills1,
+            &self.tail,
+            &self.fixed_second,
+        );
 
         let eval_half = |box_words: &[u64; 256], base_id: u64, out: &mut [u32; W], unwoven: &mut Unwoven| {
             unsafe { unweave_prefix(box_words, unwoven) };
@@ -1082,10 +814,74 @@ impl Front {
         eval_half(&b1.0, id.wrapping_add(W as u64), out1, unwoven);
     }
 
-    pub fn levels(&self, id: u64, out: &mut [u32; W]) {
-        let mut fills = [0u64; NAME_LIMIT];
-        let mut unwoven = Unwoven([[0u8; UNWEAVE_STRIDE]; W]);
-        self.levels_with_scratch(id, out, &mut fills, &mut unwoven);
+    pub fn levels(&self, id: u64, out: &mut [u32; W], scratch: &mut FrontScratch) {
+        self.levels_with_scratch(id, out, &mut scratch.fills0, &mut scratch.unwoven);
+    }
+
+    /// 批量扫描 `count` 个连续候选（须为 `W` 的倍数），仅将非零门控写入 `hit_offsets / hit_levels`，返回命中数。
+    pub fn scan_hits(
+        &self,
+        first_id: u64,
+        count: u32,
+        hit_offsets: &mut [u32],
+        hit_levels: &mut [u32],
+        scratch: &mut FrontScratch,
+    ) -> usize {
+        let mut hits = 0usize;
+        let mut levels0 = [0u32; W];
+        let mut levels1 = [0u32; W];
+        let mut offset = 0u32;
+        while (offset as usize) + 2 * W <= count as usize {
+            self.levels_dual_with_scratch(
+                first_id.wrapping_add(offset as u64),
+                &mut levels0,
+                &mut levels1,
+                &mut scratch.fills0,
+                &mut scratch.fills1,
+                &mut scratch.unwoven,
+            );
+            let any0 = levels0[0] | levels0[1] | levels0[2] | levels0[3] | levels0[4] | levels0[5] | levels0[6] | levels0[7];
+            if any0 != 0 {
+                for (lane, &lvl) in levels0.iter().enumerate() {
+                    if lvl != 0 {
+                        hit_offsets[hits] = offset + lane as u32;
+                        hit_levels[hits] = lvl;
+                        hits += 1;
+                    }
+                }
+            }
+            let any1 = levels1[0] | levels1[1] | levels1[2] | levels1[3] | levels1[4] | levels1[5] | levels1[6] | levels1[7];
+            if any1 != 0 {
+                for (lane, &lvl) in levels1.iter().enumerate() {
+                    if lvl != 0 {
+                        hit_offsets[hits] = offset + (W + lane) as u32;
+                        hit_levels[hits] = lvl;
+                        hits += 1;
+                    }
+                }
+            }
+            offset += (2 * W) as u32;
+        }
+        while (offset as usize) + W <= count as usize {
+            self.levels_with_scratch(
+                first_id.wrapping_add(offset as u64),
+                &mut levels0,
+                &mut scratch.fills0,
+                &mut scratch.unwoven,
+            );
+            let any = levels0[0] | levels0[1] | levels0[2] | levels0[3] | levels0[4] | levels0[5] | levels0[6] | levels0[7];
+            if any != 0 {
+                for (lane, &lvl) in levels0.iter().enumerate() {
+                    if lvl != 0 {
+                        hit_offsets[hits] = offset + lane as u32;
+                        hit_levels[hits] = lvl;
+                        hits += 1;
+                    }
+                }
+            }
+            offset += W as u32;
+        }
+        hits
     }
 
     /// 原版完整排列复核：真名字 + 两轮 KSA + 全 256 槽压缩。等价 C++ `Front::exact`。
@@ -1094,8 +890,7 @@ impl Front {
         name[..self.prefix_len].copy_from_slice(&self.prefix[..self.prefix_len]);
         self.fill_one(id, &mut name[self.prefix_len..self.prefix_len + self.fill_len]);
         let suffix_start = self.prefix_len + self.fill_len;
-        name[suffix_start..suffix_start + self.suffix_len]
-            .copy_from_slice(&self.suffix[..self.suffix_len]);
+        name[suffix_start..suffix_start + self.suffix_len].copy_from_slice(&self.suffix[..self.suffix_len]);
         name[self.name_len] = 0;
 
         let mut sbox = self.initial_scalar;
@@ -1133,112 +928,119 @@ impl Front {
     }
 }
 
-// ===== C ABI =====
+#[cfg(feature = "cpp-pbb")]
+mod ffi {
+    use core::ffi::c_void;
+    use core::ptr;
 
-#[unsafe(no_mangle)]
-pub extern "C" fn tswn_rust_launch_size() -> usize {
-    core::mem::size_of::<Launch>()
-}
+    use crate::pbb_config::{FillSlot, Launch, NAME_LIMIT, Rules, Shuffle};
 
-#[unsafe(no_mangle)]
-pub extern "C" fn tswn_rust_front_width() -> u32 {
-    W as u32
-}
+    use super::{Front, FrontScratch, W};
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tswn_rust_front_create(launch: *const Launch) -> *mut c_void {
-    if launch.is_null() {
-        return ptr::null_mut();
+    #[repr(C)]
+    pub struct CLaunch {
+        pub rules: Rules,
+        pub prefix: [u8; NAME_LIMIT],
+        pub suffix: [u8; NAME_LIMIT],
+        pub prefix_len: i32,
+        pub suffix_len: i32,
+        pub name_len: i32,
+        pub fill_len: i32,
+        pub fill_seed: u64,
+        pub fill_domain: u64,
+        pub fill_shuffle: u32,
+        pub fill_shift: u32,
+        pub fill_mask_lo: u32,
+        pub fill_mask_hi: u32,
+        pub fill_slots_count: u32,
+        pub fill_data_count: u32,
+        pub fill_slots: *const FillSlot,
+        pub fill_data: *const u32,
+        pub team_box: [u8; 256],
+        pub prefix_box: [u8; 256],
+        pub i_pre: u8,
+        pub j_pre: u8,
+        pub s_pre: u8,
     }
-    let front = Box::new(Front::new(unsafe { &*launch }));
-    Box::into_raw(front).cast()
-}
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tswn_rust_front_destroy(front: *mut c_void) {
-    if !front.is_null() {
-        drop(unsafe { Box::from_raw(front.cast::<Front>()) });
-    }
-}
+    const _: () = assert!(core::mem::size_of::<FillSlot>() == 16);
+    const _: () = assert!(core::mem::size_of::<Rules>() == 192);
 
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tswn_rust_front_levels(front: *const c_void, id: u64, out: *mut u32) {
-    let front = unsafe { &*front.cast::<Front>() };
-    let out = unsafe { &mut *out.cast::<[u32; W]>() };
-    front.levels(id, out);
-}
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tswn_rust_launch_size() -> usize { core::mem::size_of::<CLaunch>() }
 
-/// 批量扫描 `count` 个连续候选（须为 `W` 的倍数），仅将非零门控写入 `hit_offsets / hit_levels`，返回命中数。
-/// 彻底消除每 8 个候选一次的跨语言 FFI 调用和 99.99% 零门控分支。
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn tswn_rust_front_scan_hits(
-    front: *const c_void,
-    first_id: u64,
-    count: u32,
-    hit_offsets: *mut u32,
-    hit_levels: *mut u32,
-) -> u32 {
-    let front = unsafe { &*front.cast::<Front>() };
-    let mut hits = 0usize;
-    let mut levels0 = [0u32; W];
-    let mut levels1 = [0u32; W];
-    let mut fills0 = [0u64; NAME_LIMIT];
-    let mut fills1 = [0u64; NAME_LIMIT];
-    let mut unwoven = Unwoven([[0u8; UNWEAVE_STRIDE]; W]);
-    let mut offset = 0u32;
-    while (offset as usize) + 2 * W <= count as usize {
-        front.levels_dual_with_scratch(
-            first_id.wrapping_add(offset as u64),
-            &mut levels0,
-            &mut levels1,
-            &mut fills0,
-            &mut fills1,
-            &mut unwoven,
-        );
-        let any0 = levels0[0] | levels0[1] | levels0[2] | levels0[3]
-            | levels0[4] | levels0[5] | levels0[6] | levels0[7];
-        if any0 != 0 {
-            for (lane, &lvl) in levels0.iter().enumerate() {
-                if lvl != 0 {
-                    unsafe {
-                        *hit_offsets.add(hits) = offset + lane as u32;
-                        *hit_levels.add(hits) = lvl;
-                    }
-                    hits += 1;
-                }
-            }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn tswn_rust_front_width() -> u32 { W as u32 }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn tswn_rust_front_create(launch: *const CLaunch) -> *mut c_void {
+        if launch.is_null() {
+            return ptr::null_mut();
         }
-        let any1 = levels1[0] | levels1[1] | levels1[2] | levels1[3]
-            | levels1[4] | levels1[5] | levels1[6] | levels1[7];
-        if any1 != 0 {
-            for (lane, &lvl) in levels1.iter().enumerate() {
-                if lvl != 0 {
-                    unsafe {
-                        *hit_offsets.add(hits) = offset + (W + lane) as u32;
-                        *hit_levels.add(hits) = lvl;
-                    }
-                    hits += 1;
-                }
-            }
-        }
-        offset += (2 * W) as u32;
+        let c = unsafe { &*launch };
+        let fill_slots = if c.fill_slots_count == 0 || c.fill_slots.is_null() {
+            Vec::new()
+        } else {
+            unsafe { core::slice::from_raw_parts(c.fill_slots, c.fill_slots_count as usize) }.to_vec()
+        };
+        let fill_data = if c.fill_data_count == 0 || c.fill_data.is_null() {
+            Vec::new()
+        } else {
+            unsafe { core::slice::from_raw_parts(c.fill_data, c.fill_data_count as usize) }.to_vec()
+        };
+        let rust_launch = Launch {
+            rules: c.rules,
+            prefix: c.prefix,
+            suffix: c.suffix,
+            prefix_len: c.prefix_len.max(0) as usize,
+            suffix_len: c.suffix_len.max(0) as usize,
+            name_len: c.name_len.max(0) as usize,
+            fill_len: c.fill_len.max(0) as usize,
+            shuffle: Shuffle {
+                kind: c.fill_shuffle,
+                seed: c.fill_seed,
+                domain: c.fill_domain,
+                shift: c.fill_shift.clamp(1, 63),
+                mask: ((c.fill_mask_hi as u64) << 32) | c.fill_mask_lo as u64,
+            },
+            fill_slots,
+            fill_data,
+            team_box: c.team_box,
+            prefix_box: c.prefix_box,
+            i_pre: c.i_pre,
+            j_pre: c.j_pre,
+            s_pre: c.s_pre,
+        };
+        Box::into_raw(Box::new(Front::new(&rust_launch))).cast()
     }
-    while (offset as usize) + W <= count as usize {
-        front.levels_with_scratch(first_id.wrapping_add(offset as u64), &mut levels0, &mut fills0, &mut unwoven);
-        let any = levels0[0] | levels0[1] | levels0[2] | levels0[3]
-            | levels0[4] | levels0[5] | levels0[6] | levels0[7];
-        if any != 0 {
-            for (lane, &lvl) in levels0.iter().enumerate() {
-                if lvl != 0 {
-                    unsafe {
-                        *hit_offsets.add(hits) = offset + lane as u32;
-                        *hit_levels.add(hits) = lvl;
-                    }
-                    hits += 1;
-                }
-            }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn tswn_rust_front_destroy(front: *mut c_void) {
+        if !front.is_null() {
+            drop(unsafe { Box::from_raw(front.cast::<Front>()) });
         }
-        offset += W as u32;
     }
-    hits as u32
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn tswn_rust_front_levels(front: *const c_void, id: u64, out: *mut u32) {
+        let front = unsafe { &*front.cast::<Front>() };
+        let out = unsafe { &mut *out.cast::<[u32; W]>() };
+        let mut scratch = FrontScratch::default();
+        front.levels(id, out, &mut scratch);
+    }
+
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn tswn_rust_front_scan_hits(
+        front: *const c_void,
+        first_id: u64,
+        count: u32,
+        hit_offsets: *mut u32,
+        hit_levels: *mut u32,
+    ) -> u32 {
+        let front = unsafe { &*front.cast::<Front>() };
+        let hit_offsets = unsafe { core::slice::from_raw_parts_mut(hit_offsets, count as usize) };
+        let hit_levels = unsafe { core::slice::from_raw_parts_mut(hit_levels, count as usize) };
+        let mut scratch = FrontScratch::default();
+        front.scan_hits(first_id, count, hit_offsets, hit_levels, &mut scratch) as u32
+    }
 }
